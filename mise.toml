@@ -2,6 +2,49 @@
 [settings]
 lockfile = true
 [tools]
-rust = "1.99.1"
-just = "1.58.0"
-shellcheck = "latest"
+# Language runtimes
+rust = "latest"
+zig = "latest"
+bun = "1.4"
+
+# Package managers
+pnpm = "latest"
+cargo = "latest"
+just = "latest"
+
+# Formatting & Linting
+shfmt = "latest"
+stylua = "latest"
+
+# Build tools
+cmake = "latest"
+ninja = "latest"
+
+# Shell tools
+git = "latest"
+gnu-sed = "latest"
+gnu-tar = "latest"
+gnu-grep = "latest"
+
+# Testing
+
+[env]
+# Common environment variables
+
+[tasks.setup]
+description = "Install pinned JS dev tools (Prettier) from bun.lock"
+run = "bun install --frozen-lockfile"
+
+[tasks.build]
+run = "cargo build --release --workspace"
+
+[tasks.test]
+run = "cargo test --workspace"
+
+[tasks.lint]
+depends = ["setup"]
+run = 'bunx --no-install --bun prettier --check --no-error-on-unmatched-pattern "**/*.{js,mjs,cjs,json,md}"'
+
+[tasks.fmt]
+depends = ["setup"]
+run = 'bunx --no-install --bun prettier --write --no-error-on-unmatched-pattern "**/*.{js,mjs,cjs,json,md}"'
