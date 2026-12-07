@@ -169,7 +169,8 @@ just build-workspace # Build every workspace package (needs GUI/DB/pipeline deps
 just build-core      # Build Rust core only
 just build-tui       # Build Ada TUI only
 # AffineScript UI build workflow is unavailable
-just test            # Run all tests
+just test            # Test the default packages only (TUI: just build-tui)
+just test-workspace  # Test every workspace package (needs GUI/DB/pipeline deps)
 just fmt             # Format all code
 just lint            # Lint all code
 ----

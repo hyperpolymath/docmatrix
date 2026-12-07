@@ -80,6 +80,8 @@ pub const MAX_DHALL_NESTING: usize = 8;
 /// Brackets count only in code: line comments (`--`), nestable block
 /// comments (`{- -}`), text literals (`"..."` and `''...''`) and backtick
 /// labels are skipped, so brackets there can neither add nor cancel depth.
+/// `--` inside a simple label (`a--b`, which Dhall reads as one label) is
+/// part of the label, not a comment; after a numeral (`1--x`) it is one.
 /// Each `${ }` interpolation counts as one level and its body is code again.
 /// Unterminated constructs end the scan; the result may over-count but must
 /// never under-count what the parser nests.
@@ -109,13 +111,26 @@ pub fn nesting_depth(data: &[u8]) -> usize {
             .position(|b| *b == byte)
             .map_or(data.len(), |n| from + n)
     };
+    // Dhall simple labels: an ASCII letter or `_`, then letters, digits,
+    // `-`, `/` or `_`.
+    let label_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b'_');
     let mut stack = vec![frame(Mode::Code, false)];
     let (mut depth, mut deepest, mut i) = (0usize, 0usize, 0usize);
+    // Whether `data[i - 1]` belongs to a simple label.
+    let mut label = false;
     while i < data.len() {
         let Some(top) = stack.last_mut() else { break };
         match top.mode {
+            Mode::Code if label && label_char(data[i]) => i += 1,
             Mode::Code => {
-                if starts(i, b"--") {
+                // A label starts at a letter or `_` that does not continue a
+                // numeral or other word (`0x1F`, `1e5`).
+                let previous = i.checked_sub(1).map(|p| data[p]);
+                label = (data[i].is_ascii_alphabetic() || data[i] == b'_')
+                    && !previous.is_some_and(label_char);
+                if label {
+                    i += 1;
+                } else if starts(i, b"--") {
                     i = skip_to(i, b'\n');
                 } else if starts(i, b"{-") {
                     let mut level = 0usize;
@@ -162,6 +177,7 @@ pub fn nesting_depth(data: &[u8]) -> usize {
                 }
             }
             Mode::Double | Mode::Single => {
+                label = false;
                 let single = top.mode == Mode::Single;
                 if !single && data[i] == b'\\' {
                     i += 2;
@@ -491,6 +507,11 @@ mod tests {
             nine("''\n]]]]]]]]] ''' ]]] ''"),
             nine("''\n''${ ]]]]]]]]] ''"),
             "{ `x]]]]]]]]]` = [[[[[[[[[1]]]]]]]]] }".to_owned(),
+            // CodeRabbit review on #93: `--` inside a label is not a comment.
+            format!("let a--b = 0 in {}1{}", "[".repeat(16), "]".repeat(16)),
+            format!("let x.y--[ = 0 in {}1{}", "[".repeat(9), "]".repeat(9)),
+            format!("let in--x = 0 in {}1{}", "[".repeat(9), "]".repeat(9)),
+            format!("let _a/b--c = 0 in {}1{}", "[".repeat(9), "]".repeat(9)),
         ];
         for input in &cases {
             assert!(
@@ -499,6 +520,11 @@ mod tests {
             );
         }
         assert_eq!(nesting_depth(b"[ -- ]\n1"), 1);
+        // After a numeral or a closing bracket, `--` starts a comment.
+        assert_eq!(nesting_depth(b"[1--]\n]"), 1);
+        assert_eq!(nesting_depth(b"[[1]--]\n]"), 2);
+        assert_eq!(nesting_depth(b"0x1F--[[[\n"), 0);
+        assert_eq!(nesting_depth(b"a--b"), 0);
         // Interpolation is a level, and its body is code.
         assert_eq!(nesting_depth(br#""${[[1]]}""#), 3);
         assert_eq!(nesting_depth(b"''\n${ { a = [1] } }\n''"), 3);
