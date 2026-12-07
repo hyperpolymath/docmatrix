@@ -70,6 +70,12 @@ is separately verified. Consult kyq's `verification/PROOF-STATUS.adoc` and
 The model-to-production refinement remains open. Neither receipt proves
 DocMatrix conversion, the whole KYAML parser, Dhall evaluation or prose parsing.
 
+The patched dhall arithmetic (`third_party/dhall/PATCHES.adoc`: checked
+`Natural` `+`/`*`, `Natural/toInteger`, `Integer/negate`) is `tested-only`.
+Those four functions are natural Kani harnesses under the third-party-seam
+exception (no panic; a produced value equals the mathematical result); none
+is added yet.
+
 == Evidence and admission
 
 At the earlier kyq pin `9df66eb`, the 2026-11-16 Windows portable package tests and warnings-denied Clippy

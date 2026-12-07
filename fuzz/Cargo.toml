@@ -42,3 +42,7 @@ path = "fuzz_targets/jcs.rs"
 test = false
 doc = false
 bench = false
+
+# Same patched dhall as the main workspace (see third_party/dhall/PATCHES.adoc).
+[patch.crates-io]
+dhall = { path = "../third_party/dhall" }

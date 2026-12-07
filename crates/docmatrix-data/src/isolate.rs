@@ -14,8 +14,9 @@
 //! * on Linux it lowers its address-space limit too. macOS rejects lowering
 //!   `RLIMIT_AS` (`EINVAL`), so there the memory budget is not enforced.
 //!
-//! Any limit that ends the worker is reported as `RESOURCE_LIMIT`. Errors from
-//! the conversion itself cross the boundary unchanged.
+//! Any limit that ends the worker is reported as `RESOURCE_LIMIT`; a panic in
+//! the worker is `WORKER_PANIC`, with the panic message. Errors from the
+//! conversion itself cross the boundary unchanged.
 use crate::{convert, Error, Format, Output};
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -30,6 +31,10 @@ pub const WORKER_ARG: &str = "__convert-worker";
 
 /// Worker exit status for a conversion error written to stderr.
 const CONVERSION_ERROR: u8 = 3;
+/// Exit status of a Rust process whose `main` thread panicked (unwinding).
+const PANIC_EXIT: i32 = 101;
+/// Longest panic summary carried into a `WORKER_PANIC` message, in bytes.
+const PANIC_SUMMARY_LIMIT: usize = 512;
 
 /// Largest worker error report the parent reads. A report can carry a key as
 /// its path, and JSON escaping can grow each input byte to six, so this is
@@ -239,16 +244,55 @@ pub fn convert_isolated(
             ),
         )
     };
-    let Some(status) = status else {
-        return Err(limit());
-    };
-    match status.code() {
-        Some(0) => stdout,
-        Some(code) if code == i32::from(CONVERSION_ERROR) => Err(decode_error(&stderr)
+    // `None`: the wall-clock deadline killed the worker.
+    outcome(status.map(|s| s.code()), stdout, &stderr, limit)
+}
+
+/// Map how the worker ended to the caller's result. `status` is `None` when
+/// the deadline killed it, else its exit code (`None` for a Unix signal).
+fn outcome(
+    status: Option<Option<i32>>,
+    stdout: Result<Vec<u8>, Error>,
+    stderr: &[u8],
+    limit: impl FnOnce() -> Error,
+) -> Result<Vec<u8>, Error> {
+    match status {
+        Some(Some(0)) => stdout,
+        Some(Some(code)) if code == i32::from(CONVERSION_ERROR) => Err(decode_error(stderr)
             .unwrap_or_else(|| error("WORKER_PROTOCOL", "worker reported an unreadable error"))),
-        // A signal (SIGXCPU, SIGKILL) or an allocation failure abort.
+        // A panic is a defect, not a budget: report it as one.
+        Some(Some(PANIC_EXIT)) => Err(error("WORKER_PANIC", panic_summary(stderr))),
+        // The deadline, a signal (SIGXCPU, SIGKILL) or an allocation-failure
+        // abort.
         _ => Err(limit()),
     }
+}
+
+/// The panic message from a worker's stderr: the `panicked at` line and the
+/// message lines after it, up to the backtrace note, bounded in length.
+fn panic_summary(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.contains("panicked at"))
+        .take_while(|line| !line.starts_with("note:"))
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut summary = if lines.is_empty() {
+        "worker panicked".to_owned()
+    } else {
+        lines.join(" ")
+    };
+    if summary.len() > PANIC_SUMMARY_LIMIT {
+        let mut end = PANIC_SUMMARY_LIMIT;
+        while !summary.is_char_boundary(end) {
+            end -= 1;
+        }
+        summary.truncate(end);
+        summary.push('…');
+    }
+    summary
 }
 
 /// Lower a resource limit to `budget` without ever raising it: a tighter
@@ -333,6 +377,54 @@ pub fn run_worker(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_exits_are_classified() {
+        let limit = || error("RESOURCE_LIMIT", "budget");
+        let ok = || Ok(b"{}".to_vec());
+        assert_eq!(outcome(Some(Some(0)), ok(), b"", limit).unwrap(), b"{}");
+        // Deadline kill, signal, or any other exit status: the budget.
+        for status in [None, Some(None), Some(Some(134)), Some(Some(2))] {
+            assert_eq!(
+                outcome(status, ok(), b"", limit).unwrap_err().code,
+                "RESOURCE_LIMIT"
+            );
+        }
+        let reported = encode_error(&error("INVALID_DHALL", "bad"));
+        // Only CONVERSION_ERROR carries a decodable report.
+        let e = outcome(Some(Some(2)), ok(), reported.as_bytes(), limit);
+        assert_eq!(e.unwrap_err().code, "RESOURCE_LIMIT");
+        let e = outcome(
+            Some(Some(i32::from(CONVERSION_ERROR))),
+            ok(),
+            reported.as_bytes(),
+            limit,
+        );
+        assert_eq!(e.unwrap_err().code, "INVALID_DHALL");
+    }
+
+    #[test]
+    fn worker_panics_are_reported_as_panics() {
+        let stderr = b"\nthread '<unnamed>' panicked at src/x.rs:46:34:\nattempt to multiply with overflow\nnote: run with `RUST_BACKTRACE=1`\n";
+        let e = outcome(Some(Some(PANIC_EXIT)), Ok(Vec::new()), stderr, || {
+            error("RESOURCE_LIMIT", "budget")
+        })
+        .unwrap_err();
+        assert_eq!(e.code, "WORKER_PANIC");
+        assert_eq!(
+            e.message,
+            "thread '<unnamed>' panicked at src/x.rs:46:34: attempt to multiply with overflow"
+        );
+        assert_eq!(panic_summary(b""), "worker panicked");
+        let long = format!("thread 'main' panicked at a:1:1:\n{}", "é".repeat(600));
+        let summary = panic_summary(long.as_bytes());
+        assert!(
+            summary.len() <= PANIC_SUMMARY_LIMIT + '…'.len_utf8(),
+            "{}",
+            summary.len()
+        );
+        assert!(summary.ends_with('…'));
+    }
 
     #[test]
     fn errors_cross_the_boundary_unchanged() {

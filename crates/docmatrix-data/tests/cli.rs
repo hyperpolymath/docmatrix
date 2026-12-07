@@ -141,6 +141,65 @@ fn dhall_worker_reports_conversion_errors_unchanged() {
     assert!(stderr.contains(&direct.message), "{stderr}");
 }
 
+/// dhall 0.13 stores Naturals and Integers as u64/i64. Before the
+/// `third_party/dhall` patch, release builds wrapped (`2^64 - 1 + 1` became
+/// `0`, exit 0) and overflow-checked builds panicked (ClusterFuzzLite crash
+/// on #93). An out-of-range result must be an error, never a value.
+#[test]
+fn dhall_integer_overflow_is_rejected_not_wrapped() {
+    for input in [
+        "1044444*444444464444446",
+        "18446744073709551615 + 1",
+        "1 + 18446744073709551615",
+        r"Natural/fold 70 Natural (\(x : Natural) -> x * 2) 1",
+        "Natural/toInteger 18446744073709551615",
+        "Integer/clamp (Natural/toInteger 18446744073709551615)",
+        "Integer/negate -9223372036854775808",
+    ] {
+        let out = invoke(
+            &["convert", "--from", "dhall", "--to", "json", "-"],
+            input.as_bytes(),
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{input}: {stderr}");
+        assert!(out.stdout.is_empty(), "{input}");
+        assert!(stderr.contains("INVALID_DHALL"), "{input}: {stderr}");
+        let direct = docmatrix_data::convert(input.as_bytes(), Format::Dhall, DataOutput::Json);
+        assert_eq!(direct.unwrap_err().code, "INVALID_DHALL", "{input}");
+    }
+    // In-range arithmetic is unchanged.
+    for (input, expected) in [
+        ("6 * 7", "42"),
+        (
+            // Reaching u64::MAX exactly is in range, not an overflow.
+            "Natural/isZero (Natural/subtract 18446744073709551615 (18446744073709551614 + 1))",
+            "true",
+        ),
+        ("Natural/toInteger 9007199254740991", "9007199254740991"),
+        ("Integer/negate -5", "5"),
+        (
+            r"Natural/fold 10 Natural (\(x : Natural) -> x * 2) 1",
+            "1024",
+        ),
+    ] {
+        let out = invoke(
+            &["convert", "--from", "dhall", "--to", "json", "-"],
+            input.as_bytes(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{input}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim_end(),
+            expected,
+            "{input}"
+        );
+    }
+}
+
 #[test]
 fn dhall_timeout_option_is_validated() {
     for value in ["0", "3601", "x", ""] {

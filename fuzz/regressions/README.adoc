@@ -47,4 +47,13 @@ a worker process under a wall-clock deadline and, on Unix, CPU and
 address-space rlimits (`docmatrix_data::isolate`). The in-process fuzz target
 scopes Dhall to nesting depth 8, so this input is outside its scope; the
 bound itself is tested in `crates/docmatrix-data/tests/cli.rs`.
+
+|`dhall/crash-3be7947faa920a4defeb1318ce2b40e10fd62309`
+|ClusterFuzzLite PR run, AddressSanitizer, 2026-12-07
+|`1044444*444444464444446` panicked with `attempt to multiply with
+overflow` in dhall 0.13.0 `normalization.rs:46`. dhall stores Naturals and
+Integers as u64/i64 without checked arithmetic, so release builds wrapped
+silently (`18446744073709551615 + 1` converted to `0`, exit 0). dhall is now
+patched in `third_party/dhall` (four sites, `PATCHES.adoc`): an
+out-of-range result is left unreduced and rejected as `INVALID_DHALL`.
 |===

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MPL-2.0
+= Patched dhall 0.13.0
+
+This directory is dhall 0.13.0 as published on crates.io (`src/`, `build.rs`,
+`Cargo.toml`, `README.md`; upstream commit `5d7c9afc75fc2ac76e9d49a19e2995e2f4298a5c`,
+`path_in_vcs = "dhall"`), with the upstream BSD-2-Clause `LICENSE` from
+https://github.com/Nadrieril/dhall-rust. The workspace and the fuzz workspace
+select it with `[patch.crates-io]`; kyq reaches it through serde_dhall 0.13.
+
+It exists for one defect. Dhall's `Natural` and `Integer` are unbounded, but
+this evaluator stores them as `u64` and `i64` and computes without overflow
+checks. Release builds wrapped silently: `18446744073709551615 + 1` converted
+to `0` with exit status 0, and `Natural/toInteger 18446744073709551615` to
+`-1`. Overflow-checked builds panicked instead (ClusterFuzzLite, PR #93,
+`fuzz/regressions/dhall/crash-3be7947f…`). 0.13.0 is the latest release and
+upstream `master` (`dc305a3`, 2026-07-09) still has the same code.
+
+== Changes
+
+Each change leaves an out-of-range operation unreduced, so serde_dhall
+rejects the result as "neither a simple type nor a simple value"
+(`INVALID_DHALL`) instead of returning a wrong value. In-range results are
+unchanged.
+
+[cols="2,3,3"]
+|===
+|Site |Before |After
+
+|`src/operations/normalization.rs`, `NaturalPlus`
+|`x + y`
+|`checked_add`; unreduced on overflow
+
+|`src/operations/normalization.rs`, `NaturalTimes`
+|`x * y`
+|`checked_mul`; unreduced on overflow
+
+|`src/builtins.rs`, `Natural/toInteger`
+|`*n as i64` (wraps above `i64::MAX`)
+|`try_into`; unreduced above `i64::MAX`
+
+|`src/builtins.rs`, `Integer/negate`
+|`-n` (overflows at `i64::MIN`)
+|`checked_neg`; unreduced at `i64::MIN`
+
+|`src/lib.rs`
+|upstream lint levels
+|`#![allow(warnings)]`: a path dependency is not lint-capped like a registry
+crate, so CI's `-D warnings` would fail on upstream deprecations
+|===
+
+`Natural/subtract` (guarded comparison), `Integer/clamp` (`try_into`) and
+`Natural/fold`'s `n - 1` (the `0` arm matches first) were already safe. Index
+arithmetic (`x@n`) was probed with `u64::MAX` indices and is rejected as an
+unbound variable.
+
+Regression tests: `crates/docmatrix-data/tests/cli.rs`
+(`dhall_integer_overflow_is_rejected_not_wrapped`) and the fuzz regression
+corpus.
+
+== Leaving this directory
+
+Drop the patch once a dhall release carries an equivalent fix (the drafted
+upstream change is the same four hunks). Re-vendoring a newer release means
+re-applying the table above and re-running the tests named here.
+
+== Verification scope
+
+The four changed functions are natural Kani harnesses (no panic, and the
+reduced value equals the mathematical result whenever one is produced), under
+the estate's Kani exception for third-party seams. No harness is added here;
+the obligation is `tested-only` (see `verification/PROOF-STATUS.adoc`).

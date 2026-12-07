@@ -476,7 +476,7 @@ mod tests {
                 replayed += 1;
             }
         }
-        assert_eq!(replayed, 9);
+        assert_eq!(replayed, 10);
     }
 
     /// The Dhall DEL fixture's braces sit inside a text literal, so it is in

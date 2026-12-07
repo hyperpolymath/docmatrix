@@ -68,8 +68,14 @@ lto = true
 codegen-units = 1
 strip = true
 opt-level = "z"
+# Defence in depth: integer overflow anywhere in the dependency graph panics
+# (the Dhall worker reports WORKER_PANIC) instead of wrapping into wrong data.
+overflow-checks = true
 
 # Nickel 0.19's published vector crate still requires vulnerable
 # imbl-sized-chunks 0.1. Pin the upstream fix using patched 0.2 until released.
 [patch.crates-io]
 nickel-lang-vector = { git = "https://github.com/nickel-lang/nickel", rev = "75dafe94bce429d0b54e1b900c7d84d6e6ab59aa" }
+# dhall 0.13.0 (latest; upstream master unchanged) wraps or panics on u64
+# Natural overflow. third_party/dhall/PATCHES.adoc lists the four-site fix.
+dhall = { path = "third_party/dhall" }
