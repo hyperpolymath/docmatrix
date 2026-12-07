@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MPL-2.0
+# Hypatia path exemptions (format: <rule_module>/<rule_type>:<path-fragment>).
+#
+# third_party/dhall is upstream dhall 0.13.0 (BSD-2-Clause), vendored only to
+# carry the overflow patch in third_party/dhall/PATCHES.adoc. Its
+# unwrap/expect/panic/unsafe sites are upstream code that we do not own; the
+# docmatrix worker contains them (bounded input, isolated process, rlimits,
+# deadline, panic -> WORKER_PANIC). Only code_safety rules are exempted, and
+# only for this directory; drop this entry when the vendored copy is removed.
+code_safety/*:third_party/dhall/
