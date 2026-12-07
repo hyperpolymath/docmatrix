@@ -20,7 +20,10 @@ value semantics only, so it skips inputs nested deeper than eight brackets.
 violation into the abort libFuzzer records. Every file under `regressions/` is
 replayed by the seed tests; see `regressions/README.adoc` for each finding.
 
-Run `cargo +nightly fuzz run kyaml` (or `json`, `jcs`, `dhall`) from the repository root.
+Run `cargo +nightly fuzz run kyaml -- -max_len=16384 -timeout=10 -rss_limit_mb=2048`
+(or replace `kyaml` with `json`, `jcs` or `dhall`) from the repository root.
+`cargo fuzz run` does not read `fuzz/options/*.options`; those are copied for
+ClusterFuzzLite only, so the limits are passed explicitly here.
 Seed checks run with `cargo test --locked --manifest-path fuzz/Cargo.toml --lib`.
 The fuzz workspace has its own committed dependency lock.
 

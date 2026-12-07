@@ -312,7 +312,7 @@ lang_cmd() { # $1 lang, $2 verb  -> prints a shell command, or nothing (= N/A)
     bun:build) grep -qs '"build"[[:space:]]*:' package.json && echo "bun run build" ;;
     # `bun test` exits 0 when it finds no test files, so it runs only when some exist.
     bun:test)  if grep -qs '"test"[[:space:]]*:' package.json; then echo "bun run test"
-               elif git ls-files 2>/dev/null | grep -qE '(\.|_)(test|spec)\.(js|mjs|cjs|jsx)$'; then echo "bun test"; fi ;;
+               elif grep -qE '(\.|_)(test|spec)\.(js|mjs|cjs|jsx)$' <<<"$(git ls-files 2>/dev/null)"; then echo "bun test"; fi ;;
     bun:bench) grep -qs '"bench"[[:space:]]*:' package.json && echo "bun run bench" ;;
     bun:lint)  grep -qs '"lint"[[:space:]]*:' package.json && echo "bun run lint" ;;
     bun:fmt)   grep -qs '"fmt"[[:space:]]*:' package.json && echo "bun run fmt" ;;
@@ -351,7 +351,7 @@ lang_run() { # $1 verb
 # heal-local (provision-set renames a pre-existing custom doctor/setup/heal to
 # these); the canon verbs run them, so `just doctor`, `./launcher.sh --doctor` and
 # CI all see the same result.
-has_recipe() { have just && just --summary 2>/dev/null | tr " " "\n" | grep -qx "$1"; }
+has_recipe() { have just && grep -qx "$1" <<<"$(just --summary 2>/dev/null | tr " " "\n")"; }
 
 # Return success when version $1 is at least $2, using version sort order.
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
@@ -703,9 +703,9 @@ cmd_heal() {
     mise install && info "mise tools installed"
     [ -f mise.lock ] || { $T mise lock 2>/dev/null && info "mise.lock generated"; }
   fi
-  if printf '%s\n' "${LANGS[@]}" | grep -qx elixir && have mix; then mix deps.get >/dev/null 2>&1 && info "mix deps fetched"; fi
-  if printf '%s\n' "${LANGS[@]}" | grep -qx bun && have bun; then bun install >/dev/null 2>&1 && info "bun deps installed"; fi
-  if printf '%s\n' "${LANGS[@]}" | grep -qx julia && have julia; then julia --project=. -e 'using Pkg; Pkg.instantiate()' >/dev/null 2>&1 && info "julia deps instantiated"; fi
+  if grep -qx elixir <<<"$(printf '%s\n' "${LANGS[@]}")" && have mix; then mix deps.get >/dev/null 2>&1 && info "mix deps fetched"; fi
+  if grep -qx bun <<<"$(printf '%s\n' "${LANGS[@]}")" && have bun; then bun install >/dev/null 2>&1 && info "bun deps installed"; fi
+  if grep -qx julia <<<"$(printf '%s\n' "${LANGS[@]}")" && have julia; then julia --project=. -e 'using Pkg; Pkg.instantiate()' >/dev/null 2>&1 && info "julia deps instantiated"; fi
   local hook=build/just/heal-local.sh
   [ -f "$hook" ] && { info "running $hook"; bash "$hook" || true; }
   has_recipe heal-local && { info "running just heal-local"; just heal-local || true; }
@@ -910,7 +910,7 @@ cmd_eval() {
     echo "# languages: ${LANGS[*]}   archetype: $ARCHETYPE"; } > "$logf"
   for v in test bench; do
     # The root recipe if the repo defines one (its own override), else the module default.
-    if just --summary 2>/dev/null | tr " " "\n" | grep -qx "$v"; then r=$v; else r="provision::$v"; fi
+    if grep -qx "$v" <<<"$(just --summary 2>/dev/null | tr " " "\n")"; then r=$v; else r="provision::$v"; fi
     s=$(date +%s); o=$(mktemp)
     if just "$r" >"$o" 2>&1; then st=PASS; else st=FAIL; rc=1; fi
     e=$(( $(date +%s) - s )); cat "$o" >>"$logf"

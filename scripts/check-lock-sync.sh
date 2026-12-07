@@ -68,7 +68,7 @@ lock_yaml_json() {
   command -v yq >/dev/null && command -v jq >/dev/null || {
     echo 'actions-lock: requires Mike Farah yq v4 and jq' >&2; return 1;
   }
-  yq --version | grep -Eq 'github.com/mikefarah/yq/.*version v4\.' || {
+  grep -Eq 'github.com/mikefarah/yq/.*version v4\.' <<<"$(yq --version)" || {
     echo 'actions-lock: requires Mike Farah yq v4' >&2; return 1;
   }
   yq -o=json '[... | select(tag == "!!map") | keys]' "$1" |

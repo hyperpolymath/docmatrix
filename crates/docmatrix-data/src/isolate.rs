@@ -149,6 +149,18 @@ fn decode_error(bytes: &[u8]) -> Option<Error> {
     })
 }
 
+/// The bytes a pipe-reader thread collected, or why it collected none.
+fn collected(joined: thread::Result<std::io::Result<Vec<u8>>>) -> Result<Vec<u8>, Error> {
+    match joined {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(e)) => Err(error(
+            "WORKER_OUTPUT",
+            format!("cannot read worker output: {e}"),
+        )),
+        Err(_) => Err(error("WORKER_OUTPUT", "worker output reader panicked")),
+    }
+}
+
 /// Convert `input` in a worker process started from `worker`, an executable
 /// whose `main` hands [`WORKER_ARG`] invocations to [`run_worker`].
 pub fn convert_isolated(
@@ -211,8 +223,11 @@ pub fn convert_isolated(
         }
     };
     let _ = feeder.join();
-    let stdout = out.join().ok().and_then(Result::ok).unwrap_or_default();
-    let stderr = err.join().ok().and_then(Result::ok).unwrap_or_default();
+    // A failed stdout read must not pass as empty output from a successful
+    // worker. An unreadable stderr only matters for an error report, which
+    // then fails to decode and is reported as WORKER_PROTOCOL.
+    let stdout = collected(out.join());
+    let stderr = collected(err.join()).unwrap_or_default();
     let limit = || {
         error(
             "RESOURCE_LIMIT",
@@ -228,7 +243,7 @@ pub fn convert_isolated(
         return Err(limit());
     };
     match status.code() {
-        Some(0) => Ok(stdout),
+        Some(0) => stdout,
         Some(code) if code == i32::from(CONVERSION_ERROR) => Err(decode_error(&stderr)
             .unwrap_or_else(|| error("WORKER_PROTOCOL", "worker reported an unreadable error"))),
         // A signal (SIGXCPU, SIGKILL) or an allocation failure abort.
@@ -372,6 +387,17 @@ mod tests {
         assert!(encoded.len() > kyq::MAX_INPUT_BYTES);
         let decoded = decode_error(encoded.as_bytes()).unwrap();
         assert_eq!((decoded.code, decoded.path), ("KEY_LIMIT", key));
+    }
+
+    #[test]
+    fn reader_failures_are_errors_not_empty_output() {
+        assert_eq!(collected(Ok(Ok(b"{}".to_vec()))).unwrap(), b"{}");
+        let read_failure = std::io::Error::other("pipe closed");
+        let error = collected(Ok(Err(read_failure))).unwrap_err();
+        assert_eq!(error.code, "WORKER_OUTPUT");
+        assert!(error.message.contains("pipe closed"), "{}", error.message);
+        let panicked: thread::Result<std::io::Result<Vec<u8>>> = Err(Box::new("reader panicked"));
+        assert_eq!(collected(panicked).unwrap_err().code, "WORKER_OUTPUT");
     }
 
     #[test]

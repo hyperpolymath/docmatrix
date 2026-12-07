@@ -75,18 +75,115 @@ pub const MAX_INPUT: usize = 65_536;
 /// semantics, so deeper Dhall inputs are outside its scope.
 pub const MAX_DHALL_NESTING: usize = 8;
 
-/// Deepest bracket nesting in `data`, counting `(`, `[` and `{` everywhere.
-/// Brackets inside text literals also count, which only narrows the scope.
+/// Deepest bracket nesting a Dhall parser sees in `data`.
+///
+/// Brackets count only in code: line comments (`--`), nestable block
+/// comments (`{- -}`), text literals (`"..."` and `''...''`) and backtick
+/// labels are skipped, so brackets there can neither add nor cancel depth.
+/// Each `${ }` interpolation counts as one level and its body is code again.
+/// Unterminated constructs end the scan; the result may over-count but must
+/// never under-count what the parser nests.
 pub fn nesting_depth(data: &[u8]) -> usize {
-    let (mut depth, mut deepest) = (0usize, 0usize);
-    for byte in data {
-        match byte {
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                deepest = deepest.max(depth);
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        Code,
+        Double,
+        Single,
+    }
+    struct Frame {
+        mode: Mode,
+        braces: usize,
+        interpolation: bool,
+    }
+    fn frame(mode: Mode, interpolation: bool) -> Frame {
+        Frame {
+            mode,
+            braces: 0,
+            interpolation,
+        }
+    }
+    let starts = |i: usize, pattern: &[u8]| data[i..].starts_with(pattern);
+    let skip_to = |from: usize, byte: u8| {
+        data[from..]
+            .iter()
+            .position(|b| *b == byte)
+            .map_or(data.len(), |n| from + n)
+    };
+    let mut stack = vec![frame(Mode::Code, false)];
+    let (mut depth, mut deepest, mut i) = (0usize, 0usize, 0usize);
+    while i < data.len() {
+        let Some(top) = stack.last_mut() else { break };
+        match top.mode {
+            Mode::Code => {
+                if starts(i, b"--") {
+                    i = skip_to(i, b'\n');
+                } else if starts(i, b"{-") {
+                    let mut level = 0usize;
+                    while i < data.len() {
+                        if starts(i, b"{-") {
+                            level += 1;
+                            i += 2;
+                        } else if starts(i, b"-}") {
+                            i += 2;
+                            level -= 1;
+                            if level == 0 {
+                                break;
+                            }
+                        } else {
+                            i += 1;
+                        }
+                    }
+                } else if starts(i, b"''") {
+                    stack.push(frame(Mode::Single, false));
+                    i += 2;
+                } else {
+                    match data[i] {
+                        b'"' => stack.push(frame(Mode::Double, false)),
+                        b'`' => i = skip_to(i + 1, b'`'),
+                        b'(' | b'[' | b'{' => {
+                            if data[i] == b'{' {
+                                top.braces += 1;
+                            }
+                            depth += 1;
+                            deepest = deepest.max(depth);
+                        }
+                        b')' | b']' => depth = depth.saturating_sub(1),
+                        b'}' => {
+                            if top.braces > 0 {
+                                top.braces -= 1;
+                            } else if top.interpolation {
+                                stack.pop();
+                            }
+                            depth = depth.saturating_sub(1);
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
             }
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
+            Mode::Double | Mode::Single => {
+                let single = top.mode == Mode::Single;
+                if !single && data[i] == b'\\' {
+                    i += 2;
+                } else if !single && data[i] == b'"' {
+                    stack.pop();
+                    i += 1;
+                } else if single && starts(i, b"'''") {
+                    i += 3;
+                } else if single && starts(i, b"''${") {
+                    i += 4;
+                } else if single && starts(i, b"''") {
+                    stack.pop();
+                    i += 2;
+                } else if starts(i, b"${") {
+                    stack.push(frame(Mode::Code, true));
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
         }
     }
     deepest
@@ -366,16 +463,50 @@ mod tests {
         assert_eq!(replayed, 9);
     }
 
-    /// The Dhall DEL fixture is a text literal whose braces exceed the depth
-    /// scope, so the replay above skips it. Check its value directly.
+    /// The Dhall DEL fixture's braces sit inside a text literal, so it is in
+    /// scope for the full metamorphic check, not skipped by the depth guard.
     #[test]
     fn dhall_del_regression_round_trips() {
         let data =
             include_bytes!("../regressions/dhall/crash-b54e039b714904b596734594cc64ff11996a60dc");
-        assert!(nesting_depth(data) > MAX_DHALL_NESTING);
+        assert_eq!(nesting_depth(data), 0);
         let canonical = convert(data, Format::Dhall, Output::Jcs).unwrap();
         assert!(canonical.contains(&0x7f));
         check_canonical(data, Format::Dhall, canonical).unwrap();
+        check(data, Format::Dhall).unwrap();
+    }
+
+    /// Brackets the parser never sees must not cancel ones it does: each
+    /// input below nests at least nine levels of real Dhall code.
+    #[test]
+    fn hidden_closers_cannot_cancel_dhall_nesting() {
+        let nine = |inner: &str| format!("{}{inner} 1{}", "[".repeat(9), "]".repeat(9));
+        let cases = [
+            // CodeRabbit review on #93: closers in line comments.
+            format!("{}1{}", "[ -- ]\n".repeat(16), "]".repeat(16)),
+            nine("{- ]]]]]]]]] -}"),
+            nine("{- {- ]]]] -} ]]]]] -}"),
+            nine(r#"" ]]]]]]]]] ""#),
+            nine(r#""\" ]]]]]]]]]""#),
+            nine("''\n]]]]]]]]] ''' ]]] ''"),
+            nine("''\n''${ ]]]]]]]]] ''"),
+            "{ `x]]]]]]]]]` = [[[[[[[[[1]]]]]]]]] }".to_owned(),
+        ];
+        for input in &cases {
+            assert!(
+                nesting_depth(input.as_bytes()) > MAX_DHALL_NESTING,
+                "{input:?}"
+            );
+        }
+        assert_eq!(nesting_depth(b"[ -- ]\n1"), 1);
+        // Interpolation is a level, and its body is code.
+        assert_eq!(nesting_depth(br#""${[[1]]}""#), 3);
+        assert_eq!(nesting_depth(b"''\n${ { a = [1] } }\n''"), 3);
+        assert_eq!(nesting_depth(br#""${ "${[1]}" }""#), 3);
+        // Unterminated constructs end the scan without panicking.
+        for input in [br#""${["#.as_slice(), b"{- [[", b"''", b"`", br#""\"#] {
+            let _ = nesting_depth(input);
+        }
     }
 
     #[test]

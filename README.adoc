@@ -118,7 +118,7 @@ https://github.com/hyperpolymath/docmatrix/issues/70[issue #70].
 # Check dependencies
 just deps
 
-# Build all components
+# Build the default packages (formatrix-core, docmatrix-data)
 just build
 
 # Exercise the currently evidenced conversion core
@@ -164,7 +164,8 @@ container/              # Wolfi container configs
 
 [source,bash]
 ----
-just build           # Build all
+just build           # Build the default packages (formatrix-core, docmatrix-data)
+just build-workspace # Build every workspace package (needs GUI/DB/pipeline deps)
 just build-core      # Build Rust core only
 just build-tui       # Build Ada TUI only
 # AffineScript UI build workflow is unavailable
