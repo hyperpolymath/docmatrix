@@ -52,3 +52,6 @@ Containerfile  text eol=lf
 # Lock files
 Cargo.lock  text eol=lf -diff
 flake.lock  text eol=lf -diff
+
+# Vendored upstream sources stay byte-identical to their release (third_party/*/PATCHES.adoc).
+third_party/** -text
