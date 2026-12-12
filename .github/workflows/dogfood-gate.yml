@@ -80,7 +80,7 @@ jobs:
       - name: Validate K9 contracts
         id: validate
         if: steps.detect.outputs.k9_count > 0
-        uses: hyperpolymath/k9-ecosystem/validate-action@e0a351067d23c8ee5740e76010bd50a9a502b72c # main
+        uses: hyperpolymath/k9-ecosystem/validate-action@c3b9270670c837ae26a162416648ef194ad1341b # main
         with:
           path: '.'
           strict: 'false'
